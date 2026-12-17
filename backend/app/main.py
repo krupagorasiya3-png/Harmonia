@@ -1,3 +1,4 @@
+import threading
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,15 +22,30 @@ from .seed import seed_demo_data
 
 settings = get_settings()
 
+_init_lock = threading.Lock()
+_db_initialized = False
+
+
+def ensure_database_initialized() -> None:
+    """Idempotently creates tables and seeds demo data on startup or first serverless invocation."""
+    global _db_initialized
+    if _db_initialized:
+        return
+    with _init_lock:
+        if _db_initialized:
+            return
+        Base.metadata.create_all(bind=engine)
+        db = SessionLocal()
+        try:
+            seed_demo_data(db)
+        finally:
+            db.close()
+        _db_initialized = True
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        seed_demo_data(db)
-    finally:
-        db.close()
+    ensure_database_initialized()
     yield
 
 
@@ -40,13 +56,23 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+cors_origins = settings.cors_origins
+allow_all = "*" in cors_origins
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_credentials=True,
+    allow_origins=["*"] if allow_all else cors_origins,
+    allow_credentials=not allow_all,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _cold_start_init_middleware(request, call_next):
+    ensure_database_initialized()
+    return await call_next(request)
+
 
 app.include_router(auth_router.router)
 app.include_router(dashboard_router.router)

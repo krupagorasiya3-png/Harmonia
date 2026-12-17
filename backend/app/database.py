@@ -1,17 +1,37 @@
+import os
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
+from sqlalchemy.pool import NullPool
 from .config import get_settings
 
 settings = get_settings()
 
-is_sqlite = settings.DATABASE_URL.startswith("sqlite")
-connect_args = {"check_same_thread": False} if is_sqlite else {}
 
-engine = create_engine(
-    settings.DATABASE_URL,
-    connect_args=connect_args,
-    pool_pre_ping=True,
-)
+def _normalize_db_url(raw_url: str) -> str:
+    url = raw_url.strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    return url
+
+
+DATABASE_URL = _normalize_db_url(settings.DATABASE_URL)
+is_sqlite = DATABASE_URL.startswith("sqlite")
+is_serverless = bool(os.environ.get("VERCEL")) or ("pooler.supabase.com" in DATABASE_URL) or (":6543/" in DATABASE_URL)
+
+connect_args = {}
+if is_sqlite:
+    connect_args = {"check_same_thread": False}
+elif "sslmode=" not in DATABASE_URL and "supabase" in DATABASE_URL:
+    connect_args = {"sslmode": "require"}
+
+engine_kwargs = {
+    "connect_args": connect_args,
+    "pool_pre_ping": True,
+}
+if not is_sqlite and is_serverless:
+    engine_kwargs["poolclass"] = NullPool
+
+engine = create_engine(DATABASE_URL, **engine_kwargs)
 
 if is_sqlite:
     @event.listens_for(engine, "connect")
