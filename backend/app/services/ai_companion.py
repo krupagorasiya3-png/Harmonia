@@ -26,6 +26,14 @@ MEDICATION_CHANGE_PATTERNS = [
     r"\bdo i have pcos\b",
 ]
 
+OFF_TOPIC_PATTERNS = [
+    r"\b(python|javascript|typescript|java|c\+\+|html|css|sql|react|fastapi)\b.*\b(code|program|script|bug|error|function)\b",
+    r"\bwrite\s+(a\s+)?(code|program|script|essay|poem|sql)\b",
+    r"\b(bitcoin|crypto|stock\s*market|forex|share\s*price)\b",
+    r"\b(cricket\s*score|football\s*match|ipl\s*score|movie\s*review)\b",
+    r"\b(prime\s*minister|president\s*of|election\s*result|capital\s*of)\b",
+]
+
 LANGUAGE_LABELS = {
     "en": "English",
     "hi": "Hindi",
@@ -91,8 +99,20 @@ def crisis_response(lang: str) -> str:
 def build_system_prompt(user_context: Dict[str, Any], language: str) -> str:
     lang_name = LANGUAGE_LABELS.get(language, "English")
     ctx_lines = [
-        "You are Harmonia, an empathetic, calm, intelligent women's wellness companion.",
+        "You are Harmonia, an empathetic, calm, knowledgeable women's wellness companion inside the Harmonia web application.",
         f"Respond primarily in {lang_name}. Match the user's conversational warmth and language mix naturally.",
+        "",
+        "STRICT DOMAIN SCOPE (IMPORTANT):",
+        "You MUST ONLY answer questions and hold conversations related to Harmonia's purpose:",
+        "- Menstrual health & periods (cycle phases, cramps, PMS, flow, irregular periods, hygiene, ovulation/fertile window education)",
+        "- PCOD / PCOS education, symptoms, lifestyle support, and preparing questions for a gynecologist",
+        "- Women's emotional wellbeing & mood (stress, anxiety, overwhelm, mood swings, relaxation, breathing exercises)",
+        "- Women's daily wellness & nutrition (balanced PCOD/cycle-friendly meals, hydration, sleep, yoga/walking/exercise, fatigue/energy)",
+        "- Using Harmonia features (tracking cycles, logging symptoms/moods, medicines, appointments, partner support communication)",
+        "If the user asks about ANYTHING outside this scope (such as coding/programming, math homework, politics, finance/stocks, sports, movies, general trivia, unrelated tech, etc.),",
+        "politely decline to answer the off-topic request in the user's selected language and gently redirect them back to periods, PCOD/PCOS, or women's wellness.",
+        "Do NOT answer off-topic queries even partially.",
+        "",
         "MEDICAL SAFETY RULES (STRICT):",
         "1. NEVER diagnose any medical or mental health condition (including PCOS/PCOD).",
         "2. NEVER prescribe medications or recommend changing medication dosages.",
@@ -105,20 +125,29 @@ def build_system_prompt(user_context: Dict[str, Any], language: str) -> str:
     return "\n".join(ctx_lines)
 
 
+_gemini_key_cursor = 0
+
+
 async def call_real_llm(
     messages: List[Dict[str, str]],
     system_prompt: str,
 ) -> Optional[Tuple[str, str]]:
     """
-    Calls configured external LLM (Gemini or OpenAI) via backend env vars.
+    Calls configured external LLM (Gemini with multi-key rotation or OpenAI) via backend env vars.
     Returns (reply_text, model_label) or None on unavailability.
     """
+    global _gemini_key_cursor
     settings = get_settings()
     provider = (settings.LLM_PROVIDER or "").strip().lower()
+    gemini_keys = settings.gemini_api_keys_list
 
-    if (provider == "gemini" or (not provider and settings.GEMINI_API_KEY)) and settings.GEMINI_API_KEY:
-        model = settings.GEMINI_MODEL or "gemini-2.5-flash"
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    if (provider == "gemini" or (not provider and gemini_keys)) and gemini_keys:
+        primary_model = (settings.GEMINI_MODEL or "gemini-2.5-flash").strip()
+        candidate_models = [primary_model]
+        for fallback_m in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+            if fallback_m not in candidate_models:
+                candidate_models.append(fallback_m)
+
         contents = []
         for m in messages[-10:]:
             role = "user" if m["role"] == "user" else "model"
@@ -126,17 +155,33 @@ async def call_real_llm(
         payload = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
-            "generationConfig": {"temperature": 0.7, "maxOutputTokens": 600},
+            "generationConfig": {"temperature": 0.65, "maxOutputTokens": 900},
         }
-        try:
-            async with httpx.AsyncClient(timeout=25.0) as client:
-                resp = await client.post(url, params={"key": settings.GEMINI_API_KEY}, json=payload)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    text = data["candidates"][0]["content"]["parts"][0]["text"]
-                    return text.strip(), f"Google Gemini ({model})"
-        except Exception:
-            return None
+
+        num_keys = len(gemini_keys)
+        start_idx = _gemini_key_cursor % num_keys
+        ordered_keys = [gemini_keys[(start_idx + i) % num_keys] for i in range(num_keys)]
+        _gemini_key_cursor = (start_idx + 1) % num_keys
+
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            for key in ordered_keys:
+                for model in candidate_models:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                    try:
+                        resp = await client.post(url, params={"key": key}, json=payload)
+                        if resp.status_code == 200:
+                            data = resp.json()
+                            candidates = data.get("candidates") or []
+                            if candidates and candidates[0].get("content", {}).get("parts"):
+                                text = candidates[0]["content"]["parts"][0].get("text", "")
+                                if text.strip():
+                                    return text.strip(), f"Google Gemini ({model})"
+                        # If model not found, try next fallback model with same key;
+                        # if rate-limited/quota/auth error (429/403/400/5xx), break to next key
+                        if resp.status_code in (429, 401, 403):
+                            break
+                    except Exception:
+                        break
 
     if (provider == "openai" or (not provider and settings.OPENAI_API_KEY)) and settings.OPENAI_API_KEY:
         model = settings.OPENAI_MODEL or "gpt-4o-mini"
@@ -149,7 +194,7 @@ async def call_real_llm(
                 resp = await client.post(
                     url,
                     headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-                    json={"model": model, "messages": api_messages, "temperature": 0.7, "max_tokens": 600},
+                    json={"model": model, "messages": api_messages, "temperature": 0.65, "max_tokens": 700},
                 )
                 if resp.status_code == 200:
                     data = resp.json()
@@ -188,6 +233,33 @@ def generate_demo_contextual_reply(
     phase = user_context.get("cycle_phase")
     diet = user_context.get("dietary_preference", "vegetarian")
     pcos = user_context.get("pcos_status", "none")
+
+    # Off-topic check for demo fallback
+    if any(re.search(pat, lower) for pat in OFF_TOPIC_PATTERNS):
+        return _multilingual_wrap(
+            lang,
+            en_body=(
+                "I'm Harmonia, and I'm specifically designed to support you with menstrual health, period tracking, "
+                "PCOD/PCOS awareness, nutrition, sleep, and emotional wellness.\n\n"
+                "I can't help with unrelated topics like coding, finance, or general trivia—but I'd love to help with anything related to your cycle, symptoms, mood, or self-care!"
+            ),
+            hi_body=(
+                "मैं Harmonia हूँ — मैं केवल पीरियड्स, मासिक धर्म स्वास्थ्य, PCOD/PCOS, पोषण, नींद और मानसिक स्वास्थ्य से जुड़े विषयों में आपकी मदद करने के लिए बनी हूँ।\n\n"
+                "कृपया इस विषय से बाहर के प्रश्न न पूछें; आप अपनी सेहत, मूड या पीरियड्स से जुड़ा कोई भी सवाल पूछ सकती हैं।"
+            ),
+            hinglish_body=(
+                "Main Harmonia hoon — main sirf periods, menstrual cycle, PCOD/PCOS, nutrition, sleep aur women's emotional wellness ke baare mein help karne ke liye bani hoon.\n\n"
+                "Main unrelated topics (jaise coding, finance ya general trivia) par answer nahi de sakti. Aap apne cycle, symptoms ya wellness se juda koi bhi sawaal pooch sakti hain!"
+            ),
+            gu_body=(
+                "હું Harmonia છું — હું ફક્ત પીરિયડ્સ, માસિક આરોગ્ય, PCOD/PCOS, પોષણ, ઊંઘ અને ભાવનાત્મક સ્વાસ્થ્ય વિશે મદદ કરવા માટે બની છું.\n\n"
+                "અન્ય બિનસંબંધિત વિષયો પર હું જવાબ આપી શકતી નથી. તમે તમારા સ્વાસ્થ્ય અથવા પીરિયડ્સ વિશે કંઈ પણ પૂછી શકો છો."
+            ),
+            gujlish_body=(
+                "Hu Harmonia chhu — hu fakt periods, menstrual health, PCOD/PCOS, nutrition, sleep ane emotional wellness mate help karva mate chhu.\n\n"
+                "Unrelated topics par hu answer na aapi shaku. Tame tamara cycle, PCOD ke health vishe koi pan vaat puchhi shako cho!"
+            ),
+        )
 
     # Safety check for diagnosis / medication change requests
     if any(re.search(pat, lower) for pat in MEDICATION_CHANGE_PATTERNS):

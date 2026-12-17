@@ -27,10 +27,12 @@ WELCOME_MESSAGE = (
 @router.get("/status")
 def get_ai_status(current_user: User = Depends(get_current_user)):
     settings = get_settings()
+    gemini_count = len(settings.gemini_api_keys_list)
     return {
         "has_real_llm": settings.has_real_llm,
+        "gemini_keys_configured": gemini_count,
         "mode_label": (
-            f"Live AI ({settings.LLM_PROVIDER or ('Gemini' if settings.GEMINI_API_KEY else 'OpenAI')})"
+            f"Live AI ({settings.LLM_PROVIDER or ('Gemini' if gemini_count else 'OpenAI')})"
             if settings.has_real_llm
             else "Demo Contextual Wellness Assistant (No external LLM key configured)"
         ),

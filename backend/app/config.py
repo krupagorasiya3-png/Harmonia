@@ -19,6 +19,12 @@ class Settings(BaseSettings):
     # AI / LLM Configuration
     LLM_PROVIDER: str = ""
     GEMINI_API_KEY: str = ""
+    GEMINI_API_KEYS: str = ""
+    GEMINI_API_KEY_1: str = ""
+    GEMINI_API_KEY_2: str = ""
+    GEMINI_API_KEY_3: str = ""
+    GEMINI_API_KEY_4: str = ""
+    GEMINI_API_KEY_5: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
@@ -37,13 +43,36 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
 
     @property
+    def gemini_api_keys_list(self) -> List[str]:
+        raw_sources = [
+            self.GEMINI_API_KEY,
+            self.GEMINI_API_KEYS,
+            self.GEMINI_API_KEY_1,
+            self.GEMINI_API_KEY_2,
+            self.GEMINI_API_KEY_3,
+            self.GEMINI_API_KEY_4,
+            self.GEMINI_API_KEY_5,
+        ]
+        seen = set()
+        keys: List[str] = []
+        for src in raw_sources:
+            if not src:
+                continue
+            for part in src.split(","):
+                k = part.strip()
+                if k and k not in seen:
+                    seen.add(k)
+                    keys.append(k)
+        return keys
+
+    @property
     def has_real_llm(self) -> bool:
         provider = (self.LLM_PROVIDER or "").strip().lower()
-        if provider == "gemini" and self.GEMINI_API_KEY.strip():
+        if provider == "gemini" and self.gemini_api_keys_list:
             return True
         if provider == "openai" and self.OPENAI_API_KEY.strip():
             return True
-        if not provider and (self.GEMINI_API_KEY.strip() or self.OPENAI_API_KEY.strip()):
+        if not provider and (self.gemini_api_keys_list or self.OPENAI_API_KEY.strip()):
             return True
         return False
 
