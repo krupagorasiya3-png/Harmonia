@@ -66,22 +66,6 @@ export const AuthPage: React.FC = () => {
     }
   };
 
-  const handleDemoLogin = async (role: "user" | "partner" = "user") => {
-    setError("");
-    setSubmitting(true);
-    try {
-      const res = await apiRequest<{ access_token: string; user: User }>(`/api/auth/demo-login?role=${role}`, {
-        method: "POST",
-      });
-      loginWithToken(res.access_token, res.user, true);
-      navigate(role === "partner" ? "/partner" : "/dashboard");
-    } catch (err: any) {
-      setError(err.message || "Demo login failed.");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handleRequestReset = async () => {
     setForgotMsg("");
     try {
@@ -306,34 +290,6 @@ export const AuthPage: React.FC = () => {
               <ArrowRight className="w-4 h-4" />
             </Button>
           </form>
-
-          {/* Demo Account Access */}
-          <div className="mt-6 pt-6 border-t border-[#F0ECF6]">
-            <p className="text-xs font-medium text-[#5E5768] text-center mb-3">
-              Explore immediately with realistic demonstration data
-            </p>
-            <div className="space-y-2">
-              <Button
-                type="button"
-                variant="soft"
-                onClick={() => handleDemoLogin("user")}
-                disabled={submitting}
-                className="w-full"
-              >
-                <Sparkles className="w-4 h-4" /> Try Demo Account (Ananya)
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => handleDemoLogin("partner")}
-                disabled={submitting}
-                className="w-full"
-                size="sm"
-              >
-                <HeartHandshake className="w-3.5 h-3.5 text-[#8065C7]" /> Demo Partner View (Arjun)
-              </Button>
-            </div>
-          </div>
         </Card>
       </div>
 

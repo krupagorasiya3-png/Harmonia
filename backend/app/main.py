@@ -1,3 +1,4 @@
+import os
 import threading
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
@@ -35,11 +36,12 @@ def ensure_database_initialized() -> None:
         if _db_initialized:
             return
         Base.metadata.create_all(bind=engine)
-        db = SessionLocal()
-        try:
-            seed_demo_data(db)
-        finally:
-            db.close()
+        if os.environ.get("SEED_DEMO_DATA", "").lower() == "true":
+            db = SessionLocal()
+            try:
+                seed_demo_data(db)
+            finally:
+                db.close()
         _db_initialized = True
 
 

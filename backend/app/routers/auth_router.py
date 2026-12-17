@@ -68,12 +68,7 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
 
 @router.post("/demo-login", response_model=AuthResponse)
 def demo_login(role: str = "user", db: Session = Depends(get_db)):
-    target_email = PARTNER_DEMO_EMAIL if role == "partner" else DEMO_EMAIL
-    user = db.query(User).filter(User.email == target_email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="Demo account not initialized.")
-    token = create_access_token(user.id, user.email)
-    return AuthResponse(access_token=token, user=UserOut.model_validate(user))
+    raise HTTPException(status_code=403, detail="Demo account login is disabled.")
 
 
 @router.get("/me", response_model=UserOut)
